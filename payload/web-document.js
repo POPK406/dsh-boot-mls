@@ -71,7 +71,7 @@ async function serveWebDocument(request, root, waitForHost = true) {
 		if (error.code === "ENOENT") return new Response(null, { status: 404 });
 		throw error;
 	}
-	const content = waitForHost && (pathname === "/" || pathname === "/index.html") ? body.toString().replace("<head>", "<head>" + LOADING_STYLE + APP_BOOT_SCRIPT + "<script>try{sessionStorage.setItem(\"mar.boot.played\",\"1\")}catch(e){}</script>") : new Uint8Array(body);
+	const content = waitForHost && (pathname === "/" || pathname === "/index.html") ? body.toString().replace("<head>", "<head>" + LOADING_STYLE + APP_BOOT_SCRIPT) + "<script>try{sessionStorage.setItem(\"mar.boot.played\",\"1\")}catch(e){}</script>" : new Uint8Array(body);
 	return new Response(request.method === "HEAD" ? null : content, { headers: { "content-type": MIME[extname(target)] ?? "application/octet-stream" } });
 }
 /**

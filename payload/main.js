@@ -1,18 +1,18 @@
 import { i as readPrivateFile, r as privateDirectory, t as atomicJson } from "./private-files-BEfKAzcX.js";
-import { a as maskSecrets } from "./log-record-Bjy6LjKi.js";
+import { a as maskSecrets } from "./log-record-CNOFHxkW.js";
 import { desktopKeybindings } from "./keybindings.js";
 import { r as NATIVE_ACCESS_HEADER } from "./desktop-contract-Djnia2On.js";
-import { _ as cleanupDisposableTree, d as parseFeatures, f as profileName, g as unpackedPath, o as NEXT_PACKAGE } from "./recovery-DYZd7b10.js";
+import { _ as unpackedPath, f as parseFeatures, p as profileName, s as NEXT_PACKAGE, v as cleanupDisposableTree } from "./recovery-BEvwjPuD.js";
 import { n as IPC, r as SHELL_URL, t as APP_URL } from "./ipc-Cfin-W5Q.js";
 import { DesktopBrowserGuests } from "./browser-guests.js";
 import { desktopPermission } from "./permissions.js";
-import { a as PNPM_IGNORE_MINIMUM_RELEASE_AGE, i as PNPM_DISABLE_UPDATE_NOTIFIER, n as bundledPnpmEntry, o as applyDesktopPackageManagerPolicy, t as ELECTRON_HEADERS_URL } from "./bundled-pnpm-oLjAQIHR.js";
-import { t as NextDesktopRuntime } from "./desktop-runtime-jm_KDubT.js";
+import { a as PNPM_IGNORE_MINIMUM_RELEASE_AGE, i as PNPM_DISABLE_UPDATE_NOTIFIER, n as bundledPnpmEntry, o as applyDesktopPackageManagerPolicy, t as ELECTRON_HEADERS_URL } from "./bundled-pnpm-DVPaEPh6.js";
+import { n as startCrashReporting, t as NextDesktopRuntime } from "./desktop-runtime-Dz_Q4Rg6.js";
 import { i as notificationEnabled, r as notificationCopy } from "./notifications-Byu3rRfH.js";
-import { o as parsePreferences, r as probeSystemProxy, s as portsChanged } from "./system-proxy-DXciMFpz.js";
+import { o as parsePreferences, r as probeSystemProxy, s as portsChanged } from "./system-proxy-CLT0Su1n.js";
 import { appRequestHeaders, forwardWebRequest, serveWebDocument } from "./web-document.js";
 import { installAppDownloads } from "./app-downloads.js";
-import { n as createPackageRunner } from "./extensions-BihKgtgo.js";
+import { n as createPackageRunner } from "./extensions-HJ5fQg8B.js";
 import { createRequire } from "node:module";
 import { chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
@@ -21,13 +21,13 @@ import { access, chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir
 import { withFileLock, writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
 import { bindingKey, effectiveShortcuts, parseShortcutDefinitions, parseShortcutEdit, presentBinding } from "@deepseek-ai/dsh-client-shortcuts/protocol";
 import { parseDocument } from "yaml";
-import { BrowserWindow, screen, Menu, Notification, Tray, app, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage, session, shell, systemPreferences } from "electron";
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, crashReporter, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, systemPreferences } from "electron";
 import { execFile, spawn } from "node:child_process";
+import { freemem, homedir, networkInterfaces, totalmem, userInfo } from "node:os";
+import { promisify } from "node:util";
 import { Readable } from "node:stream";
-import { homedir, networkInterfaces, userInfo } from "node:os";
 import { DSH_ENV_PREFIX, SENSITIVE_ENV_PATTERN, scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
 import { generate } from "selfsigned";
-import { promisify } from "node:util";
 //#region src/keyboard.ts
 /** Product-window preference IPC and native menu interception during physical-key dispatch/recording. */
 /**
@@ -452,6 +452,60 @@ var NativeLocaleStore = class {
 		});
 	}
 };
+//#endregion
+//#region src/system-proxy-configuration.ts
+/**
+* Read whether the operating system configures any proxy at all, without asking Chromium.
+*
+* `probeSystemProxy` retries a DIRECT answer because a session can answer before its configuration
+* lands (electron#26166). That can only hide a configuration that exists: with no manual proxy, no
+* PAC file and no proxy auto-discovery, the first DIRECT is the answer, and each retry only delays
+* the Host start. macOS is read from the same SystemConfiguration dictionary Chromium uses, through
+* `scutil --proxy`. Other platforms answer `unknown`, which keeps the retries.
+* @module
+*/
+/** Global proxy dictionary switches that can route an HTTP or HTTPS request through a proxy. */
+const MACOS_PROXY_SWITCHES = [
+	"HTTPEnable",
+	"HTTPSEnable",
+	"SOCKSEnable",
+	"ProxyAutoConfigEnable",
+	"ProxyAutoDiscoveryEnable"
+];
+const SCUTIL_TIMEOUT_MS = 1e3;
+/**
+* Read the global proxy dictionary `scutil --proxy` prints.
+* @param output - the command's standard output.
+* @returns `none` only for a dictionary whose proxy switches are all absent or 0.
+*/
+function parseScutilProxy(output) {
+	if (!/^<dictionary> \{$/mu.test(output)) return "unknown";
+	const values = new Map([...output.matchAll(/^ {2}([A-Za-z]+) : (.*)$/gmu)].map((match) => [match[1], match[2].trim()]));
+	return MACOS_PROXY_SWITCHES.some((key) => values.has(key) && values.get(key) !== "0") ? "configured" : "none";
+}
+/**
+* Ask the operating system whether it configures any proxy.
+* @param platform - the running platform.
+* @param run - runs a command and resolves its standard output; injectable for tests.
+* @returns the operating system's answer; never rejects.
+*/
+async function readSystemProxyConfiguration(platform, run = (file, args) => new Promise((resolve, reject) => {
+	execFile(file, args, {
+		encoding: "utf8",
+		timeout: SCUTIL_TIMEOUT_MS,
+		windowsHide: true
+	}, (error, stdout) => {
+		if (error) reject(error);
+		else resolve(stdout);
+	});
+})) {
+	if (platform !== "darwin") return "unknown";
+	try {
+		return parseScutilProxy(await run("/usr/sbin/scutil", ["--proxy"]));
+	} catch {
+		return "unknown";
+	}
+}
 //#endregion
 //#region src/shell-environment.ts
 /** Recover selected login-shell exports for packaged Unix desktop launches. */
@@ -988,10 +1042,10 @@ function desktopLanAddresses(interfaces = networkInterfaces()) {
 /** Private local CA and short-lived certificates for Desktop LAN HTTPS. */
 const STATE_DIRECTORY_NAME = "lan-https";
 const STATE_FILENAME = "ca.json";
-const STATE_VERSION = 1;
+const STATE_VERSION$1 = 1;
 const PRIVATE_DIRECTORY_MODE$1 = 448;
 const PRIVATE_FILE_MODE$3 = 384;
-const MAX_STATE_BYTES = 128 * 1024;
+const MAX_STATE_BYTES$1 = 128 * 1024;
 const MAX_ADDRESSES = 64;
 const CA_COMMON_NAME = "DeepSeek Harness Desktop Local CA";
 const CA_VALIDITY_DAYS = 3650;
@@ -1125,7 +1179,7 @@ async function readPrivateStateFile(statePath) {
 			if (bytesRead === 0) break;
 			offset += bytesRead;
 		}
-		if (offset > MAX_STATE_BYTES) throw certificateError("certificate-state", `LAN HTTPS CA state exceeds ${String(MAX_STATE_BYTES)} bytes.`);
+		if (offset > MAX_STATE_BYTES$1) throw certificateError("certificate-state", `LAN HTTPS CA state exceeds ${String(MAX_STATE_BYTES$1)} bytes.`);
 		try {
 			return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, offset));
 		} catch (cause) {
@@ -1136,7 +1190,7 @@ async function readPrivateStateFile(statePath) {
 	}
 }
 function assertPrivateFile(mode, size) {
-	if (size > MAX_STATE_BYTES) throw certificateError("certificate-state", `LAN HTTPS CA state exceeds ${String(MAX_STATE_BYTES)} bytes.`);
+	if (size > MAX_STATE_BYTES$1) throw certificateError("certificate-state", `LAN HTTPS CA state exceeds ${String(MAX_STATE_BYTES$1)} bytes.`);
 	if (CHECK_POSIX_MODE && (mode & 511) !== PRIVATE_FILE_MODE$3) throw certificateError("certificate-state", "LAN HTTPS CA state permissions must be 600.");
 }
 function parsePersistedState(text) {
@@ -1150,17 +1204,17 @@ function parsePersistedState(text) {
 	const object = value;
 	const keys = Object.keys(object).sort();
 	if (keys.length !== 3 || keys[0] !== "certificate" || keys[1] !== "sealedPrivateKey" || keys[2] !== "version") throw certificateError("certificate-state", "LAN HTTPS CA state contains unexpected fields.");
-	if (object.version !== STATE_VERSION) throw certificateError("certificate-state", "LAN HTTPS CA state has an unsupported version.");
+	if (object.version !== STATE_VERSION$1) throw certificateError("certificate-state", "LAN HTTPS CA state has an unsupported version.");
 	if (typeof object.certificate !== "string") throw certificateError("certificate-state", "LAN HTTPS CA certificate must be PEM text.");
 	if (typeof object.sealedPrivateKey !== "string" || !isCanonicalBase64(object.sealedPrivateKey)) throw certificateError("certificate-state", "LAN HTTPS sealed CA private key must be canonical base64.");
 	return Object.freeze({
-		version: STATE_VERSION,
+		version: STATE_VERSION$1,
 		certificate: object.certificate,
 		sealedPrivateKey: object.sealedPrivateKey
 	});
 }
 function isCanonicalBase64(value) {
-	if (value.length === 0 || value.length > MAX_STATE_BYTES || value.length % 4 !== 0 || !BASE64_PATTERN.test(value)) return false;
+	if (value.length === 0 || value.length > MAX_STATE_BYTES$1 || value.length % 4 !== 0 || !BASE64_PATTERN.test(value)) return false;
 	return Buffer.from(value, "base64").toString("base64") === value;
 }
 async function openPersistedCa(state, protector) {
@@ -1168,7 +1222,7 @@ async function openPersistedCa(state, protector) {
 	let opened;
 	try {
 		const output = await protector.open(sealed);
-		if (!(output instanceof Uint8Array) || output.byteLength === 0 || output.byteLength > MAX_STATE_BYTES) throw new TypeError("protector returned invalid plaintext");
+		if (!(output instanceof Uint8Array) || output.byteLength === 0 || output.byteLength > MAX_STATE_BYTES$1) throw new TypeError("protector returned invalid plaintext");
 		opened = Buffer.from(output);
 	} catch (cause) {
 		throw certificateError("certificate-unavailable", "LAN HTTPS CA private key could not be opened.", cause);
@@ -1249,7 +1303,7 @@ async function persistCa(statePath, ca, protector) {
 	let sealed;
 	try {
 		const output = await protector.seal(plaintext);
-		if (!(output instanceof Uint8Array) || output.byteLength === 0 || output.byteLength > MAX_STATE_BYTES) throw new TypeError("protector returned invalid sealed bytes");
+		if (!(output instanceof Uint8Array) || output.byteLength === 0 || output.byteLength > MAX_STATE_BYTES$1) throw new TypeError("protector returned invalid sealed bytes");
 		sealed = Buffer.from(output);
 		if (sealed.equals(plaintext) || sealed.includes(Buffer.from("PRIVATE KEY", "utf8"))) throw new TypeError("protector did not conceal the private key");
 	} catch (cause) {
@@ -1259,7 +1313,7 @@ async function persistCa(statePath, ca, protector) {
 	}
 	try {
 		const state = Object.freeze({
-			version: STATE_VERSION,
+			version: STATE_VERSION$1,
 			certificate: ca.certificate,
 			sealedPrivateKey: sealed.toString("base64")
 		});
@@ -1339,10 +1393,10 @@ function usesSha256WithRsa(certificate) {
 Object.freeze({
 	stateDirectoryName: STATE_DIRECTORY_NAME,
 	stateFilename: STATE_FILENAME,
-	stateVersion: STATE_VERSION,
+	stateVersion: STATE_VERSION$1,
 	directoryMode: PRIVATE_DIRECTORY_MODE$1,
 	fileMode: PRIVATE_FILE_MODE$3,
-	maxStateBytes: MAX_STATE_BYTES,
+	maxStateBytes: MAX_STATE_BYTES$1,
 	maxAddresses: MAX_ADDRESSES,
 	caValidityDays: CA_VALIDITY_DAYS,
 	leafValidityDays: LEAF_VALIDITY_DAYS,
@@ -1988,6 +2042,359 @@ function installEditingContextMenu(webContents, window, options) {
 	};
 }
 //#endregion
+//#region src/main-window-state.ts
+/** Durable size, position and maximized state for the one DSH NEXT main window. */
+const STATE_VERSION = 1;
+const MAX_STATE_BYTES = 4 * 1024;
+const MAIN_WINDOW_STATE_FILENAME = "desktop-window-state.json";
+function isSafeCoordinate(value) {
+	return typeof value === "number" && Number.isSafeInteger(value);
+}
+function isPositiveDimension(value) {
+	return isSafeCoordinate(value) && value > 0;
+}
+function parseBounds(value) {
+	if (value === null || typeof value !== "object") throw new Error("main-window bounds must be an object");
+	const candidate = value;
+	if (!isSafeCoordinate(candidate.x) || !isSafeCoordinate(candidate.y)) throw new Error("main-window coordinates must be safe integers");
+	if (!isPositiveDimension(candidate.width) || !isPositiveDimension(candidate.height)) throw new Error("main-window dimensions must be positive safe integers");
+	return {
+		x: candidate.x,
+		y: candidate.y,
+		width: candidate.width,
+		height: candidate.height
+	};
+}
+function parseState(value) {
+	if (value === null || typeof value !== "object") throw new Error("main-window state must be an object");
+	const candidate = value;
+	if (candidate.version !== STATE_VERSION) throw new Error("main-window state has an unsupported version");
+	if (typeof candidate.maximized !== "boolean") throw new Error("main-window maximized state must be a boolean");
+	return {
+		bounds: parseBounds(candidate.bounds),
+		maximized: candidate.maximized
+	};
+}
+/** Filesystem-backed state store in the Desktop data directory. */
+var FileMainWindowStateStore = class {
+	statePath;
+	constructor(homeDirectory) {
+		this.statePath = join(homeDirectory, MAIN_WINDOW_STATE_FILENAME);
+	}
+	read() {
+		const text = readPrivateFile(this.statePath, MAX_STATE_BYTES);
+		return text === void 0 ? void 0 : parseState(JSON.parse(text));
+	}
+	write(state) {
+		const { bounds, maximized } = parseState({
+			...state,
+			version: STATE_VERSION
+		});
+		atomicJson(this.statePath, {
+			version: STATE_VERSION,
+			bounds,
+			maximized
+		});
+	}
+};
+/** Keep a restored rectangle usable when monitor layout or work area has changed. */
+function fitMainWindowBounds(bounds, workArea, minimum) {
+	const restored = parseBounds(bounds);
+	const available = parseBounds(workArea);
+	const minWidth = isPositiveDimension(minimum.width) ? minimum.width : 1;
+	const minHeight = isPositiveDimension(minimum.height) ? minimum.height : 1;
+	const width = Math.max(minWidth, Math.min(restored.width, available.width));
+	const height = Math.max(minHeight, Math.min(restored.height, available.height));
+	const visibleWidth = Math.max(0, Math.min(restored.x + width, available.x + available.width) - Math.max(restored.x, available.x));
+	const topEdgeIsReachable = restored.y >= available.y - 32 && restored.y < available.y + available.height - 36;
+	if (width === restored.width && height === restored.height && visibleWidth >= Math.min(64, width) && topEdgeIsReachable) return restored;
+	const maxX = available.x + Math.max(0, available.width - width);
+	const maxY = available.y + Math.max(0, available.height - height);
+	return {
+		x: Math.min(maxX, Math.max(available.x, restored.x)),
+		y: Math.min(maxY, Math.max(available.y, restored.y)),
+		width,
+		height
+	};
+}
+/**
+* Read the state a settled main window should reopen with. Hidden, minimized, fullscreen and
+* destroyed windows keep `previous`: they are not a layout to reopen, and closing to the tray or
+* quitting hides the window before the last capture. On macOS a maximized window also keeps the
+* previous normal bounds, because Electron updates them there only for programmatic changes, not
+* for a zoom from the title bar; Windows and Linux report the restore rectangle, which follows a
+* maximized window moved to another display.
+* @param window - the main window.
+* @param previous - the last settled state, if any.
+* @param platform - the running platform.
+* @returns the state to keep, or `undefined` while nothing has settled yet.
+*/
+function captureMainWindowState(window, previous, platform) {
+	if (window.isDestroyed() || !window.isVisible() || window.isMinimized() || window.isFullScreen()) return previous;
+	const maximized = window.isMaximized();
+	const bounds = maximized && platform === "darwin" && previous !== void 0 ? previous.bounds : window.getNormalBounds();
+	return {
+		bounds: {
+			x: bounds.x,
+			y: bounds.y,
+			width: bounds.width,
+			height: bounds.height
+		},
+		maximized
+	};
+}
+/** Compare two states without relying on object identity. */
+function sameMainWindowState(left, right) {
+	return left.maximized === right.maximized && left.bounds.x === right.bounds.x && left.bounds.y === right.bounds.y && left.bounds.width === right.bounds.width && left.bounds.height === right.bounds.height;
+}
+//#endregion
+//#region src/update-installer.ts
+/** Native installer handoff with explicit user-visible progress on Windows and macOS. */
+const execute = promisify(execFile);
+const MAC_PROGRESS_UI_SCRIPT = `
+ObjC.import("Cocoa");
+const app = $.NSApplication.sharedApplication;
+app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+const env = $.NSProcessInfo.processInfo.environment;
+const title = ObjC.unwrap(env.objectForKey("DSH_UPDATE_TITLE")) || "DSH NEXT";
+const message = ObjC.unwrap(env.objectForKey("DSH_UPDATE_MESSAGE")) || "Updating DSH NEXT…";
+const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 380, 110), $.NSTitledWindowMask, $.NSBackingStoreBuffered, false);
+win.setTitle($(title));
+win.setLevel($.NSFloatingWindowLevel);
+win.setReleasedWhenClosed(false);
+const content = win.contentView;
+const label = $.NSTextField.alloc.initWithFrame($.NSMakeRect(24, 58, 332, 24));
+label.setStringValue($(message));
+label.setBezeled(false);
+label.setDrawsBackground(false);
+label.setEditable(false);
+label.setSelectable(false);
+label.setFont($.NSFont.systemFontOfSize(13));
+content.addSubview(label);
+const bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(24, 28, 332, 20));
+bar.setStyle($.NSProgressIndicatorBarStyle);
+bar.setIndeterminate(true);
+bar.startAnimation(null);
+content.addSubview(bar);
+win.center;
+win.makeKeyAndOrderFront(null);
+app.activateIgnoringOtherApps(true);
+app.run;
+`;
+const MAC_UPDATE_SCRIPT = [
+	"/usr/bin/osascript -l JavaScript -e \"$DSH_UPDATE_UI_SCRIPT\" >/dev/null 2>&1 &",
+	"UI_PID=$!",
+	"cleanup() { kill \"$UI_PID\" 2>/dev/null || true; }",
+	"trap cleanup EXIT",
+	"i=0",
+	"while kill -0 \"$DSH_UPDATE_PID\" 2>/dev/null; do",
+	"  i=$((i + 1))",
+	"  [ \"$i\" -ge 150 ] && exit 1",
+	"  sleep 0.2",
+	"done",
+	"BACKUP=\"${DSH_UPDATE_INSTALLED}.backup-$$\"",
+	"rm -rf \"$BACKUP\"",
+	"mv \"$DSH_UPDATE_INSTALLED\" \"$BACKUP\" || exit 1",
+	"if mv \"$DSH_UPDATE_STAGED\" \"$DSH_UPDATE_INSTALLED\" 2>/dev/null || /usr/bin/ditto \"$DSH_UPDATE_STAGED\" \"$DSH_UPDATE_INSTALLED\"; then",
+	"  rm -rf \"$BACKUP\" \"$DSH_UPDATE_DIR\"",
+	"else",
+	"  rm -rf \"$DSH_UPDATE_INSTALLED\"",
+	"  mv \"$BACKUP\" \"$DSH_UPDATE_INSTALLED\"",
+	"  cleanup",
+	"  /usr/bin/open \"$DSH_UPDATE_INSTALLED\"",
+	"  exit 1",
+	"fi",
+	"/usr/bin/xattr -dr com.apple.quarantine \"$DSH_UPDATE_INSTALLED\" 2>/dev/null || true",
+	"sleep 0.8",
+	"cleanup",
+	"/usr/bin/open \"$DSH_UPDATE_INSTALLED\" --args --updated"
+].join("\n");
+/** Check both bundle identity and embedded SemVer before validating the signature. */
+function assertNextMacBundle(identifier, manifest, version) {
+	if (identifier.trim() !== "ai.deepseek.dsh.desktop.next" || !manifest || typeof manifest !== "object" || manifest.name !== "dsh-desktop-next" || manifest.version !== version) throw new Error("The downloaded application does not match this Next release");
+}
+function assertNextWindowsInstaller(info, version) {
+	if (info.ProductName !== "DSH NEXT" || info.ProductVersion !== version) throw new Error("The installer does not match this Next release");
+}
+var NextUpdateInstaller = class {
+	options;
+	prepared;
+	nativeReady = false;
+	constructor(options) {
+		this.options = options;
+	}
+	async prepare(path, version, directory, signal) {
+		this.prepared = void 0;
+		this.nativeReady = false;
+		if (this.options.platform === "win32") {
+			const info = await execute(join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"), [
+				"-NoProfile",
+				"-NonInteractive",
+				"-EncodedCommand",
+				Buffer.from("$ErrorActionPreference=\"Stop\"; (Get-Item -LiteralPath $env:DSH_UPDATE_INSTALLER).VersionInfo | Select-Object ProductName,ProductVersion | ConvertTo-Json -Compress", "utf16le").toString("base64")
+			], {
+				signal,
+				timeout: 3e4,
+				windowsHide: true,
+				env: {
+					...process.env,
+					DSH_UPDATE_INSTALLER: path
+				},
+				maxBuffer: 16384
+			});
+			assertNextWindowsInstaller(JSON.parse(info.stdout.replace(/^\uFEFF/, "")), version);
+			this.prepared = {
+				path,
+				version
+			};
+			return;
+		}
+		if (this.options.platform !== "darwin") throw new Error("Unsupported update platform");
+		const mount = join(directory, "volume");
+		await mkdir(mount, { mode: 448 });
+		const run = (file, args) => execute(file, args, {
+			signal,
+			timeout: 10 * 6e4,
+			maxBuffer: 1024 * 1024
+		});
+		const installed = dirname(dirname(dirname(this.options.executable)));
+		if (!installed.endsWith(".app")) throw new Error("Invalid installed Next application bundle");
+		await run("/usr/bin/codesign", [
+			"--verify",
+			"--deep",
+			"--strict",
+			installed
+		]);
+		let attached = false;
+		try {
+			await run("/usr/bin/hdiutil", [
+				"attach",
+				"-readonly",
+				"-nobrowse",
+				"-noautoopen",
+				"-mountpoint",
+				mount,
+				path
+			]);
+			attached = true;
+			const apps = (await readdir(mount, { withFileTypes: true })).filter((entry) => entry.isDirectory() && entry.name.endsWith(".app"));
+			if (apps.length !== 1) throw new Error("Expected one application in the Next disk image");
+			const bundle = join(mount, apps[0].name);
+			const info = await run("/usr/libexec/PlistBuddy", [
+				"-c",
+				"Print :CFBundleIdentifier",
+				join(bundle, "Contents", "Info.plist")
+			]);
+			const manifestPath = join(bundle, "Contents", "Resources", "app", "package.json");
+			const meta = await lstat(manifestPath);
+			if (!meta.isFile() || meta.isSymbolicLink() || meta.size > 128 * 1024) throw new Error("Invalid Next application manifest");
+			assertNextMacBundle(info.stdout, JSON.parse(await readFile(manifestPath, "utf8")), version);
+			await run("/usr/bin/codesign", [
+				"--verify",
+				"--deep",
+				"--strict",
+				bundle
+			]);
+			const installedSignature = await run("/usr/bin/codesign", [
+				"-dv",
+				"--verbose=4",
+				installed
+			]);
+			const candidateSignature = await run("/usr/bin/codesign", [
+				"-dv",
+				"--verbose=4",
+				bundle
+			]);
+			const team = /^TeamIdentifier=([A-Z0-9]+)$/m.exec(installedSignature.stderr)?.[1];
+			if (!team || !candidateSignature.stderr.split("\n").includes(`TeamIdentifier=${team}`)) throw new Error("Next update signing team does not match the installed application");
+			const staged = join(directory, apps[0].name);
+			await run("/usr/bin/ditto", [bundle, staged]);
+			this.prepared = {
+				path,
+				version,
+				directory,
+				bundle: staged,
+				installed
+			};
+		} finally {
+			await execute("/usr/bin/hdiutil", ["detach", mount], { timeout: 3e4 }).catch(async () => {
+				try {
+					await execute("/usr/bin/hdiutil", [
+						"detach",
+						"-force",
+						mount
+					], { timeout: 3e4 });
+				} catch (error) {
+					if (attached) throw error;
+				}
+			});
+		}
+	}
+	/** Validate that the prepared bundle and target directory are ready before shutting down the app. */
+	async stage() {
+		const prepared = this.prepared;
+		if (!prepared) throw new Error("No prepared Next update");
+		if (this.options.platform === "win32") return;
+		if (this.nativeReady) return;
+		if (!prepared.bundle || !prepared.installed || !prepared.directory) throw new Error("No prepared Next update");
+		const stat = await lstat(prepared.bundle);
+		if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Prepared Next application bundle is unavailable");
+		await access(dirname(prepared.installed), constants.W_OK);
+		await access(prepared.installed, constants.W_OK);
+		this.nativeReady = true;
+	}
+	/** Called after the Host and windows have finished shutting down. */
+	async launch() {
+		if (this.options.platform === "darwin") {
+			const prepared = this.prepared;
+			if (!this.nativeReady || !prepared?.bundle || !prepared.installed || !prepared.directory) throw new Error("No prepared update installer");
+			const message = (this.options.language?.() ?? "en").toLowerCase().startsWith("zh") ? `正在更新 DSH NEXT 至 ${prepared.version}，请稍候…` : `Updating DSH NEXT to ${prepared.version}, please wait…`;
+			await new Promise((resolve, reject) => {
+				const child = spawn("/bin/sh", ["-c", MAC_UPDATE_SCRIPT], {
+					detached: true,
+					stdio: "ignore",
+					shell: false,
+					cwd: "/",
+					env: {
+						...process.env,
+						DSH_UPDATE_PID: String(process.pid),
+						DSH_UPDATE_STAGED: prepared.bundle,
+						DSH_UPDATE_INSTALLED: prepared.installed,
+						DSH_UPDATE_DIR: prepared.directory,
+						DSH_UPDATE_TITLE: "DSH NEXT",
+						DSH_UPDATE_MESSAGE: message,
+						DSH_UPDATE_UI_SCRIPT: MAC_PROGRESS_UI_SCRIPT
+					}
+				});
+				child.once("error", reject);
+				child.once("spawn", () => {
+					child.off("error", reject);
+					child.on("error", this.options.log);
+					child.unref();
+					resolve();
+				});
+			});
+			return;
+		}
+		if (this.options.platform !== "win32" || !this.prepared) throw new Error("No prepared update installer");
+		await new Promise((resolve, reject) => {
+			const child = spawn(this.prepared.path, ["--updated", "--force-run"], {
+				detached: true,
+				stdio: "ignore",
+				shell: false,
+				windowsHide: false
+			});
+			child.once("error", reject);
+			child.once("spawn", () => {
+				child.off("error", reject);
+				child.on("error", this.options.log);
+				child.unref();
+				resolve();
+			});
+		});
+	}
+};
+//#endregion
 //#region src/relaunch.ts
 /** Explicit launch modes survive a native relaunch without leaking into later restarts. */
 const RECOVERY_ARGUMENT = "--next-recovery";
@@ -1997,6 +2404,33 @@ const ONBOARDING_ARGUMENT = "--next-onboarding";
 const DE_ELEVATED_ARGUMENT = "--next-de-elevated";
 function relaunchArguments(argv, recovery, safe, onboarding = false) {
 	return [...argv.filter((value) => value !== "--next-recovery" && value !== "--next-safe-mode" && value !== "--next-onboarding" && value !== "--next-de-elevated"), ...recovery ? [RECOVERY_ARGUMENT] : safe ? [SAFE_ARGUMENT] : onboarding ? [ONBOARDING_ARGUMENT] : []];
+}
+/**
+* POSIX `sh` handoff run as `sh -c SCRIPT <pid> <bundle> <executable> [args...]`.
+*
+* It waits for the old app to exit first: until then LaunchServices would only
+* activate the instance that is quitting, and a new one would lose the
+* single-instance lock to it. If `open` fails, the executable starts the way
+* Electron's relauncher would have started it.
+*/
+const MAC_RELAUNCH_SCRIPT = [
+	"bundle=$1 executable=$2",
+	"shift 2",
+	"while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done",
+	"/usr/bin/open -n -a \"$bundle\" --args \"$@\" || exec \"$executable\" \"$@\""
+].join("\n");
+/**
+* The app bundle to restart through LaunchServices, when LaunchServices started this run.
+*
+* LaunchServices sets `__CFBundleIdentifier` to the identifier of the app it
+* starts, and child processes inherit it. It therefore names this app after a
+* launch from Finder, the Dock, `open` or a login item, and after an in-app
+* relaunch of such a run. A run started from a terminal, a development script or
+* a test harness inherits its launcher's value instead.
+*/
+function launchServicesBundle(executable, env, bundleIdentifier) {
+	if (env.__CFBundleIdentifier !== bundleIdentifier) return void 0;
+	return /^(\/.+\.app)\/Contents\/MacOS\/[^/]+$/u.exec(executable)?.[1];
 }
 /**
 * Pid of the AppImage runtime that extracted this run, when there is one.
@@ -2051,19 +2485,51 @@ function appImageRelaunchEnvironment(env) {
 /**
 * Schedule a new app process with `args` once this one exits.
 *
-* Outside an AppImage this is `app.relaunch({ args })`. Inside one, Electron's
-* relauncher cannot restart the app: its default target lives in this run's
-* `/tmp/.mount_*` FUSE mount, which is torn down with this process, and
-* targeting `$APPIMAGE` instead fails because Chromium starts the relauncher
-* helper with `no_new_privs`, so the new runtime's setuid `fusermount` cannot
-* mount the image. A detached shell spawned from the main process keeps normal
-* privileges, waits for this pid to exit, then execs the AppImage file. An
-* extracted run restarts extracted, since the runtime consumes
-* `--appimage-extract-and-run` and FUSE is usually why it was used.
+* Usually this is `app.relaunch({ args })`. Two kinds of run are restarted by a
+* detached shell spawned from the main process instead.
+*
+* On macOS, Electron's relauncher waits for this process to exit and then
+* spawns the new one itself, so macOS keeps this exited process responsible for
+* the new app and every child it starts. Permissions such as Local Network then
+* no longer reach the app: its children's LAN connections fail at once with
+* EHOSTUNREACH and no prompt appears (#1515). A run that LaunchServices started
+* is restarted through LaunchServices, as Finder and the Dock start it, and gets
+* the environment LaunchServices gives every launch. Other runs keep Electron's
+* relauncher, which preserves the environment they inherited.
+*
+* Inside an AppImage, Electron's relauncher cannot restart the app: its default
+* target lives in this run's `/tmp/.mount_*` FUSE mount, which is torn down with
+* this process, and targeting `$APPIMAGE` instead fails because Chromium starts
+* the relauncher helper with `no_new_privs`, so the new runtime's setuid
+* `fusermount` cannot mount the image. The shell keeps normal privileges, waits
+* for this pid to exit, then execs the AppImage file. An extracted run restarts
+* extracted, since the runtime consumes `--appimage-extract-and-run` and FUSE is
+* usually why it was used.
 */
 function relaunchApp(app, args, environment = {}) {
 	const platform = environment.platform ?? process.platform;
 	const env = environment.env ?? process.env;
+	const executable = environment.executable ?? process.execPath;
+	const bundle = platform === "darwin" ? launchServicesBundle(executable, env, environment.bundleIdentifier ?? "ai.deepseek.dsh.desktop.next") : void 0;
+	if (bundle !== void 0) {
+		const child = (environment.spawn ?? spawn)("/bin/sh", [
+			"-c",
+			MAC_RELAUNCH_SCRIPT,
+			String(environment.pid ?? process.pid),
+			bundle,
+			executable,
+			...args
+		], {
+			detached: true,
+			stdio: "ignore",
+			env
+		});
+		child.on("error", environment.reportError ?? ((cause) => {
+			console.error(`LaunchServices relaunch failed: ${cause.message}`);
+		}));
+		child.unref();
+		return;
+	}
 	const appImage = platform === "linux" ? env.APPIMAGE : void 0;
 	if (!appImage) {
 		app.relaunch({ args: [...args] });
@@ -3745,253 +4211,6 @@ function requestArtifact(url, init) {
 	});
 }
 //#endregion
-//#region src/update-installer.ts
-/** Native installer handoff with explicit user-visible progress on Windows and macOS. */
-const execute = promisify(execFile);
-const MAC_PROGRESS_UI_SCRIPT = `
-ObjC.import("Cocoa");
-const app = $.NSApplication.sharedApplication;
-app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-const env = $.NSProcessInfo.processInfo.environment;
-const title = ObjC.unwrap(env.objectForKey("DSH_UPDATE_TITLE")) || "DSH NEXT";
-const message = ObjC.unwrap(env.objectForKey("DSH_UPDATE_MESSAGE")) || "Updating DSH NEXT…";
-const win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 380, 110), $.NSTitledWindowMask, $.NSBackingStoreBuffered, false);
-win.setTitle($(title));
-win.setLevel($.NSFloatingWindowLevel);
-win.setReleasedWhenClosed(false);
-const content = win.contentView;
-const label = $.NSTextField.alloc.initWithFrame($.NSMakeRect(24, 58, 332, 24));
-label.setStringValue($(message));
-label.setBezeled(false);
-label.setDrawsBackground(false);
-label.setEditable(false);
-label.setSelectable(false);
-label.setFont($.NSFont.systemFontOfSize(13));
-content.addSubview(label);
-const bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(24, 28, 332, 20));
-bar.setStyle($.NSProgressIndicatorBarStyle);
-bar.setIndeterminate(true);
-bar.startAnimation(null);
-content.addSubview(bar);
-win.center;
-win.makeKeyAndOrderFront(null);
-app.activateIgnoringOtherApps(true);
-app.run;
-`;
-const MAC_UPDATE_SCRIPT = [
-	"/usr/bin/osascript -l JavaScript -e \"$DSH_UPDATE_UI_SCRIPT\" >/dev/null 2>&1 &",
-	"UI_PID=$!",
-	"cleanup() { kill \"$UI_PID\" 2>/dev/null || true; }",
-	"trap cleanup EXIT",
-	"i=0",
-	"while kill -0 \"$DSH_UPDATE_PID\" 2>/dev/null; do",
-	"  i=$((i + 1))",
-	"  [ \"$i\" -ge 150 ] && exit 1",
-	"  sleep 0.2",
-	"done",
-	"BACKUP=\"${DSH_UPDATE_INSTALLED}.backup-$$\"",
-	"rm -rf \"$BACKUP\"",
-	"mv \"$DSH_UPDATE_INSTALLED\" \"$BACKUP\" || exit 1",
-	"if mv \"$DSH_UPDATE_STAGED\" \"$DSH_UPDATE_INSTALLED\" 2>/dev/null || /usr/bin/ditto \"$DSH_UPDATE_STAGED\" \"$DSH_UPDATE_INSTALLED\"; then",
-	"  rm -rf \"$BACKUP\" \"$DSH_UPDATE_DIR\"",
-	"else",
-	"  rm -rf \"$DSH_UPDATE_INSTALLED\"",
-	"  mv \"$BACKUP\" \"$DSH_UPDATE_INSTALLED\"",
-	"  cleanup",
-	"  /usr/bin/open \"$DSH_UPDATE_INSTALLED\"",
-	"  exit 1",
-	"fi",
-	"/usr/bin/xattr -dr com.apple.quarantine \"$DSH_UPDATE_INSTALLED\" 2>/dev/null || true",
-	"sleep 0.8",
-	"cleanup",
-	"/usr/bin/open \"$DSH_UPDATE_INSTALLED\" --args --updated"
-].join("\n");
-/** Check both bundle identity and embedded SemVer before validating the signature. */
-function assertNextMacBundle(identifier, manifest, version) {
-	if (identifier.trim() !== "ai.deepseek.dsh.desktop.next" || !manifest || typeof manifest !== "object" || manifest.name !== "dsh-desktop-next" || manifest.version !== version) throw new Error("The downloaded application does not match this Next release");
-}
-function assertNextWindowsInstaller(info, version) {
-	if (info.ProductName !== "DSH NEXT" || info.ProductVersion !== version) throw new Error("The installer does not match this Next release");
-}
-var NextUpdateInstaller = class {
-	options;
-	prepared;
-	nativeReady = false;
-	constructor(options) {
-		this.options = options;
-	}
-	async prepare(path, version, directory, signal) {
-		this.prepared = void 0;
-		this.nativeReady = false;
-		if (this.options.platform === "win32") {
-			const info = await execute(join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"), [
-				"-NoProfile",
-				"-NonInteractive",
-				"-EncodedCommand",
-				Buffer.from("$ErrorActionPreference=\"Stop\"; (Get-Item -LiteralPath $env:DSH_UPDATE_INSTALLER).VersionInfo | Select-Object ProductName,ProductVersion | ConvertTo-Json -Compress", "utf16le").toString("base64")
-			], {
-				signal,
-				timeout: 3e4,
-				windowsHide: true,
-				env: {
-					...process.env,
-					DSH_UPDATE_INSTALLER: path
-				},
-				maxBuffer: 16384
-			});
-			assertNextWindowsInstaller(JSON.parse(info.stdout.replace(/^\uFEFF/, "")), version);
-			this.prepared = {
-				path,
-				version
-			};
-			return;
-		}
-		if (this.options.platform !== "darwin") throw new Error("Unsupported update platform");
-		const mount = join(directory, "volume");
-		await mkdir(mount, { mode: 448 });
-		const run = (file, args) => execute(file, args, {
-			signal,
-			timeout: 10 * 6e4,
-			maxBuffer: 1024 * 1024
-		});
-		const installed = dirname(dirname(dirname(this.options.executable)));
-		if (!installed.endsWith(".app")) throw new Error("Invalid installed Next application bundle");
-		await run("/usr/bin/codesign", [
-			"--verify",
-			"--deep",
-			"--strict",
-			installed
-		]);
-		let attached = false;
-		try {
-			await run("/usr/bin/hdiutil", [
-				"attach",
-				"-readonly",
-				"-nobrowse",
-				"-noautoopen",
-				"-mountpoint",
-				mount,
-				path
-			]);
-			attached = true;
-			const apps = (await readdir(mount, { withFileTypes: true })).filter((entry) => entry.isDirectory() && entry.name.endsWith(".app"));
-			if (apps.length !== 1) throw new Error("Expected one application in the Next disk image");
-			const bundle = join(mount, apps[0].name);
-			const info = await run("/usr/libexec/PlistBuddy", [
-				"-c",
-				"Print :CFBundleIdentifier",
-				join(bundle, "Contents", "Info.plist")
-			]);
-			const manifestPath = join(bundle, "Contents", "Resources", "app", "package.json");
-			const meta = await lstat(manifestPath);
-			if (!meta.isFile() || meta.isSymbolicLink() || meta.size > 128 * 1024) throw new Error("Invalid Next application manifest");
-			assertNextMacBundle(info.stdout, JSON.parse(await readFile(manifestPath, "utf8")), version);
-			await run("/usr/bin/codesign", [
-				"--verify",
-				"--deep",
-				"--strict",
-				bundle
-			]);
-			const installedSignature = await run("/usr/bin/codesign", [
-				"-dv",
-				"--verbose=4",
-				installed
-			]);
-			const candidateSignature = await run("/usr/bin/codesign", [
-				"-dv",
-				"--verbose=4",
-				bundle
-			]);
-			const team = /^TeamIdentifier=([A-Z0-9]+)$/m.exec(installedSignature.stderr)?.[1];
-			if (!team || !candidateSignature.stderr.split("\n").includes(`TeamIdentifier=${team}`)) throw new Error("Next update signing team does not match the installed application");
-			const staged = join(directory, apps[0].name);
-			await run("/usr/bin/ditto", [bundle, staged]);
-			this.prepared = {
-				path,
-				version,
-				directory,
-				bundle: staged,
-				installed
-			};
-		} finally {
-			await execute("/usr/bin/hdiutil", ["detach", mount], { timeout: 3e4 }).catch(async () => {
-				try {
-					await execute("/usr/bin/hdiutil", [
-						"detach",
-						"-force",
-						mount
-					], { timeout: 3e4 });
-				} catch (error) {
-					if (attached) throw error;
-				}
-			});
-		}
-	}
-	/** Validate that the prepared bundle and target directory are ready before shutting down the app. */
-	async stage() {
-		const prepared = this.prepared;
-		if (!prepared) throw new Error("No prepared Next update");
-		if (this.options.platform === "win32") return;
-		if (this.nativeReady) return;
-		if (!prepared.bundle || !prepared.installed || !prepared.directory) throw new Error("No prepared Next update");
-		const stat = await lstat(prepared.bundle);
-		if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Prepared Next application bundle is unavailable");
-		await access(dirname(prepared.installed), constants.W_OK);
-		await access(prepared.installed, constants.W_OK);
-		this.nativeReady = true;
-	}
-	/** Called after the Host and windows have finished shutting down. */
-	async launch() {
-		if (this.options.platform === "darwin") {
-			const prepared = this.prepared;
-			if (!this.nativeReady || !prepared?.bundle || !prepared.installed || !prepared.directory) throw new Error("No prepared update installer");
-			const message = (this.options.language?.() ?? "en").toLowerCase().startsWith("zh") ? `正在更新 DSH NEXT 至 ${prepared.version}，请稍候…` : `Updating DSH NEXT to ${prepared.version}, please wait…`;
-			await new Promise((resolve, reject) => {
-				const child = spawn("/bin/sh", ["-c", MAC_UPDATE_SCRIPT], {
-					detached: true,
-					stdio: "ignore",
-					shell: false,
-					cwd: "/",
-					env: {
-						...process.env,
-						DSH_UPDATE_PID: String(process.pid),
-						DSH_UPDATE_STAGED: prepared.bundle,
-						DSH_UPDATE_INSTALLED: prepared.installed,
-						DSH_UPDATE_DIR: prepared.directory,
-						DSH_UPDATE_TITLE: "DSH NEXT",
-						DSH_UPDATE_MESSAGE: message,
-						DSH_UPDATE_UI_SCRIPT: MAC_PROGRESS_UI_SCRIPT
-					}
-				});
-				child.once("error", reject);
-				child.once("spawn", () => {
-					child.off("error", reject);
-					child.on("error", this.options.log);
-					child.unref();
-					resolve();
-				});
-			});
-			return;
-		}
-		if (this.options.platform !== "win32" || !this.prepared) throw new Error("No prepared update installer");
-		await new Promise((resolve, reject) => {
-			const child = spawn(this.prepared.path, ["--updated", "--force-run"], {
-				detached: true,
-				stdio: "ignore",
-				shell: false,
-				windowsHide: false
-			});
-			child.once("error", reject);
-			child.once("spawn", () => {
-				child.off("error", reject);
-				child.on("error", this.options.log);
-				child.unref();
-				resolve();
-			});
-		});
-	}
-};
-//#endregion
 //#region ../dsh-plugin-desktop/src/shutdown.ts
 /** Application-level quit sources that must remain active before any window mounts. */
 /** Maximum grace allowed for the Cordis tree to dispose before native exit. */
@@ -4015,13 +4234,18 @@ var NextRendererRecovery = class {
 	stableTimer;
 	navigation = 0;
 	bootExpected = false;
+	cause = "open";
 	constructor(options) {
 		this.options = options;
 	}
-	/** Invalidate both page readiness and pending completions from an older navigation. */
-	navigating() {
+	/**
+	* Invalidate both page readiness and pending completions from an older navigation.
+	* @param cause - Who started the new document; its mount counts as a recovery only when recovery started it.
+	*/
+	navigating(cause) {
 		if (!this.available()) return;
 		this.navigation++;
+		this.cause = cause;
 		this.documentLoaded = false;
 		this.clientHealthy = false;
 		this.bootExpected = false;
@@ -4107,7 +4331,9 @@ var NextRendererRecovery = class {
 		if (this.phase === "idle" && this.stableTimer !== void 0) return;
 		this.clearTimer();
 		this.phase = "idle";
-		this.options.record("renderer.recovery.healthy", { attempt: this.attempts });
+		if (this.cause === "recovery") this.options.record("renderer.recovery.healthy", { attempt: this.attempts });
+		else this.options.record("renderer.ready", { cause: this.cause });
+		this.options.healthy();
 		this.clearStableTimer();
 		this.stableTimer = setTimeout(() => {
 			this.stableTimer = void 0;
@@ -4618,6 +4844,7 @@ if (ownsInstance) if (safeModeRequested) {
 }
 const electronData = ownsInstance && safeModeRequested ? safeElectronData : normalElectronData;
 const nativeLocale = new NativeLocaleStore(safeModeRequested ? electronData : home);
+const mainWindowState = new FileMainWindowStateStore(safeModeRequested ? electronData : home);
 app.setPath("userData", electronData);
 app.setPath("sessionData", electronData);
 protocol.registerSchemesAsPrivileged([{
@@ -4627,12 +4854,17 @@ protocol.registerSchemesAsPrivileged([{
 		secure: true,
 		supportFetchAPI: true,
 		corsEnabled: true,
-		stream: true
+		stream: true,
+		codeCache: true
 	}
 }]);
 let mainWindow;
 let rendererRecovery;
 let rendererDocumentId = "";
+/** The main-window load the Desktop started, until its navigation begins or the load settles; any other main-frame navigation came from the page. */
+let pendingNavigation;
+/** The main window's interface has mounted at least once, so a later renderer failure stops a running Desktop. */
+let rendererHealthy = false;
 let desktopShortcuts;
 const browserGuests = new DesktopBrowserGuests(() => runtime.auth ? [new URL(runtime.auth.url).origin] : []);
 let shellWindow;
@@ -4661,6 +4893,18 @@ let dshVersion;
 try {
 	dshVersion = readInstalledPackageVersion(root, "@deepseek-ai/dsh");
 } catch {}
+const crashDumps = join(normalElectronData, "Crashpad");
+if (ownsInstance) try {
+	app.setPath("crashDumps", crashDumps);
+	startCrashReporting(crashReporter, {
+		productName: "DSH NEXT",
+		version,
+		dsh: dshVersion
+	});
+} catch (error) {
+	console.error("Local crash reporting is unavailable", error);
+}
+const shellEnvironment = ownsInstance ? readShellEnvironment() : void 0;
 const t = (zh, en) => windowsLanguage.toLowerCase().startsWith("zh") ? zh : en;
 const runtime = new NextDesktopRuntime({
 	home,
@@ -4670,6 +4914,20 @@ const runtime = new NextDesktopRuntime({
 	addresses: () => [...desktopLanAddresses()],
 	systemProxy: () => systemProxy,
 	prepareEnvironment: () => prepareHostEnvironment(),
+	memoryProbe: {
+		appMetrics: () => app.getAppMetrics(),
+		system: () => {
+			const memory = process.platform === "win32" ? process.getSystemMemoryInfo() : void 0;
+			return {
+				total: totalmem(),
+				free: freemem(),
+				...memory === void 0 ? {} : {
+					commitLimit: memory.swapTotal * 1024,
+					commitFree: memory.swapFree * 1024
+				}
+			};
+		}
+	},
 	...safeModeRequested ? { stateHome: electronData } : {},
 	certificate: async (addresses) => {
 		try {
@@ -4712,6 +4970,7 @@ const runtime = new NextDesktopRuntime({
 		return snapshot;
 	}
 });
+if (ownsInstance) runtime.diagnostics.crashDumps = crashDumps;
 const platformLogin = new PlatformLoginWindow({
 	BrowserWindow,
 	session: (partition) => session.fromPartition(partition),
@@ -4776,9 +5035,16 @@ function state() {
 	const usingDefaultDirectory = dataSource !== "desktop" && !dataLocation.error;
 	let recovery;
 	try {
+		const repair = runtime.recovery.repairBackup(runtime.selected);
 		recovery = {
 			bundles: [],
 			checkpoints: runtime.recovery.checkpoints(runtime.selected),
+			...repair === null ? {} : { repairBackup: {
+				id: repair.id,
+				created: repair.created,
+				fileCount: repair.fileCount,
+				totalBytes: repair.totalBytes
+			} },
 			profileDirectory: runtime.profiles.directory(runtime.selected),
 			usingDefaultDirectory,
 			diagnosticsFile,
@@ -4978,12 +5244,62 @@ function mlsBootOverlay(opts) {
 	}, 45000);
 }
 
+const MAIN_WINDOW_WIDTH = 1280;
+const MAIN_WINDOW_HEIGHT = 840;
+const MAIN_WINDOW_MIN_WIDTH = 800;
+const MAIN_WINDOW_MIN_HEIGHT = 580;
+/** Moves, resizes and zoom animations settle for this long before the main window is captured. */
+const MAIN_WINDOW_STATE_DELAY_MS = 250;
+let settledMainWindowState;
+let storedMainWindowState;
+let mainWindowStateTimer;
+function restoreMainWindowState() {
+	try {
+		storedMainWindowState = mainWindowState.read();
+		if (storedMainWindowState === void 0) return void 0;
+		const { bounds, maximized } = storedMainWindowState;
+		const workArea = screen.getDisplayMatching(bounds).workArea;
+		return {
+			bounds: fitMainWindowBounds(bounds, workArea, {
+				width: MAIN_WINDOW_MIN_WIDTH,
+				height: MAIN_WINDOW_MIN_HEIGHT
+			}),
+			maximized
+		};
+	} catch (error) {
+		runtime.diagnostics.append(`failed to restore main-window state: ${error instanceof Error ? error.message : String(error)}`, "warn");
+		return;
+	}
+}
+function persistMainWindowState(window) {
+	if (mainWindowStateTimer !== void 0) {
+		clearTimeout(mainWindowStateTimer);
+		mainWindowStateTimer = void 0;
+	}
+	const state = captureMainWindowState(window, settledMainWindowState, process.platform);
+	settledMainWindowState = state;
+	if (state === void 0 || storedMainWindowState !== void 0 && sameMainWindowState(state, storedMainWindowState)) return;
+	try {
+		mainWindowState.write(state);
+		storedMainWindowState = state;
+	} catch (error) {
+		runtime.diagnostics.append(`failed to save main-window state: ${error instanceof Error ? error.message : String(error)}`, "warn");
+	}
+}
+function scheduleMainWindowState(window) {
+	if (mainWindowStateTimer !== void 0) clearTimeout(mainWindowStateTimer);
+	mainWindowStateTimer = setTimeout(() => persistMainWindowState(window), MAIN_WINDOW_STATE_DELAY_MS);
+	mainWindowStateTimer.unref();
+}
 function createWindow(preload, primary = false) {
+	const restored = primary ? restoreMainWindowState() : void 0;
+	if (primary) settledMainWindowState = restored;
 	const window = new BrowserWindow({
-		width: 1280,
-		height: 840,
-		minWidth: 800,
-		minHeight: 580,
+		width: MAIN_WINDOW_WIDTH,
+		height: MAIN_WINDOW_HEIGHT,
+		minWidth: MAIN_WINDOW_MIN_WIDTH,
+		minHeight: MAIN_WINDOW_MIN_HEIGHT,
+		...restored?.bounds ?? {},
 		show: false,
 		title: "DSH NEXT",
 		...process.platform !== "darwin" ? { icon: unpackedPath(join(root, "build", process.platform === "win32" ? "app-icon.ico" : "app-icon.png")) } : {},
@@ -5049,15 +5365,17 @@ function createWindow(preload, primary = false) {
 		});
 	});
 	window.once("ready-to-show", () => {
+		const reveal = () => {
+				const maximize = restored?.maximized === true && !quitting && !window.isDestroyed();
+				if (maximize && process.platform !== "darwin") window.maximize();
+				show(window);
+				if (maximize && process.platform === "darwin") window.maximize();
+		};
 		if (primary && process.platform === "win32") {
-			mlsBootOverlay({
-				win: window,
-				reveal: () => { try { window.maximize(); } catch (error) {} show(window); }
-			});
+			mlsBootOverlay({ win: window, reveal });
 			return;
 		}
-		if (primary) window.maximize();
-		show(window);
+		reveal();
 	});
 	applyWindowMaterial(window, runtime.preferences);
 	if (primary) {
@@ -5068,6 +5386,7 @@ function createWindow(preload, primary = false) {
 			}
 		});
 		window.on("close", (event) => {
+			persistMainWindowState(window);
 			if (!quitting && runtime.preferences.closeToTray && native.available) {
 				event.preventDefault();
 				window.hide();
@@ -5076,6 +5395,8 @@ function createWindow(preload, primary = false) {
 				app.quit();
 			}
 		});
+		const schedule = () => scheduleMainWindowState(window);
+		window.on("move", schedule).on("resize", schedule).on("maximize", schedule).on("unmaximize", schedule);
 	}
 	const openExternal = (url) => {
 		try {
@@ -5192,6 +5513,7 @@ function openMain() {
 	}
 	mainWindow = createWindow("preload-app.cjs", true);
 	const owner = mainWindow;
+	rendererHealthy = false;
 	browserGuests.bind(owner, (guest, name) => desktopShortcuts.attachGuest(owner, guest, name));
 	desktopShortcuts.attach(owner);
 	resetRendererRecovery(owner);
@@ -5201,10 +5523,21 @@ function openMain() {
 		mainWindow = void 0;
 		onboardingSurfaceActive = false;
 	});
-	mainWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, isMain) => {
+	mainWindow.webContents.on("did-start-navigation", (details, _url, inPlace, isMain) => {
 		if (!isMain || inPlace || mainWindow !== owner) return;
+		const pending = pendingNavigation?.owner === owner ? pendingNavigation : void 0;
+		if (pending) pendingNavigation = void 0;
+		const cause = pending?.cause ?? "page";
 		rendererDocumentId = randomUUID();
-		rendererRecovery?.navigating();
+		runtime.diagnostics.record({
+			source: "renderer",
+			event: "renderer.navigation",
+			fields: {
+				cause,
+				initiator: details.initiator ? "frame" : "none"
+			}
+		});
+		rendererRecovery?.navigating(cause);
 	});
 	mainWindow.webContents.on("did-finish-load", () => {
 		if (mainWindow !== owner) return;
@@ -5222,21 +5555,30 @@ function openMain() {
 				exitCode: details.exitCode
 			}
 		});
-		if (details.reason !== "clean-exit") failRenderer(owner, /* @__PURE__ */ new Error(`Renderer: ${details.reason}`));
+		if (details.reason === "clean-exit") return;
+		runtime.memory.incident({
+			process: "renderer",
+			reason: details.reason,
+			exitCode: details.exitCode
+		});
+		failRenderer(owner, /* @__PURE__ */ new Error(`Renderer: ${details.reason}`));
 	});
 	mainWindow.webContents.on("preload-error", (_event, _path, error) => failRenderer(owner, error));
 	mainWindow.webContents.on("did-fail-load", (_event, code, message, _url, isMain) => {
 		if (isMain && code !== -3) failRenderer(owner, new Error(message));
 	});
-	loadMainDocument(owner).catch((error) => failRenderer(owner, error));
+	loadMainDocument(owner, "open").catch((error) => failRenderer(owner, error));
 }
 function resetRendererRecovery(owner) {
 	rendererRecovery?.stop();
 	rendererDocumentId = randomUUID();
 	rendererRecovery = new NextRendererRecovery({
 		available: () => !quitting && !runtime.recoveryMode && mainWindow === owner && !owner.isDestroyed() && runtime.backend.state.phase !== "error",
-		reload: () => loadMainDocument(owner),
-		exhausted: (detail) => runtime.report(/* @__PURE__ */ new Error(`Renderer recovery exhausted: ${detail}`)),
+		reload: () => loadMainDocument(owner, "recovery"),
+		exhausted: (detail) => runtime.report(/* @__PURE__ */ new Error(`Renderer recovery exhausted: ${detail}`), rendererHealthy ? "renderer-runtime" : "renderer-startup"),
+		healthy: () => {
+			rendererHealthy = true;
+		},
 		record: (event, fields) => runtime.diagnostics.record({
 			source: "renderer",
 			event,
@@ -5249,7 +5591,12 @@ function failRenderer(owner, error) {
 	rendererRecovery?.fail(error instanceof Error ? error.message : String(error));
 }
 /** Cancelled or retired window navigations are not Host failures. */
-async function loadMainDocument(owner) {
+async function loadMainDocument(owner, cause) {
+	const pending = {
+		owner,
+		cause
+	};
+	pendingNavigation = pending;
 	try {
 		await owner.loadURL(APP_URL);
 	} catch (error) {
@@ -5257,6 +5604,8 @@ async function loadMainDocument(owner) {
 		const failure = error;
 		if (failure?.code === "ERR_ABORTED" || failure?.errno === -3) return;
 		throw error;
+	} finally {
+		if (pendingNavigation === pending) pendingNavigation = void 0;
 	}
 }
 async function reloadMain() {
@@ -5265,7 +5614,7 @@ async function reloadMain() {
 	openMain();
 	if (existing && existing === mainWindow && !existing.isDestroyed()) {
 		resetRendererRecovery(existing);
-		await loadMainDocument(existing).catch((error) => failRenderer(existing, error));
+		await loadMainDocument(existing, "reload").catch((error) => failRenderer(existing, error));
 	}
 }
 /**
@@ -5307,6 +5656,20 @@ async function confirmed(message, detail = t("将停止当前 Host，正在运�
 		cancelId: 1
 	};
 	return (await (owner === void 0 ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options))).response === 0 && !quitting;
+}
+/** Say where Profile repair saved the previous configuration before the relaunch opens Desktop setup. */
+async function announceRepair(backup) {
+	const owner = raiseDialogOwner();
+	const options = {
+		type: "info",
+		title: "DSH NEXT",
+		message: t("Profile 已修复", "Profile repaired"),
+		detail: t(`修复前的配置已备份到：\n${backup}\n\n应用将重启并打开设置向导，请重新选择插件市场、远程控制等功能。如需撤销修复，可在恢复助手的“快速恢复”页恢复修复前的配置。`, `The previous configuration was backed up to:\n${backup}\n\nThe app will restart and open the setup wizard, where you can choose Market, remote control and other features again. To undo the repair, restore the previous configuration from Quick recovery in the recovery assistant.`),
+		buttons: [t("重启", "Restart"), t("在文件夹中显示", "Show in Folder")],
+		defaultId: 0,
+		cancelId: 0
+	};
+	if ((await (owner === void 0 ? dialog.showMessageBox(options) : dialog.showMessageBox(owner, options))).response === 1) shell.showItemInFolder(backup);
 }
 function confirmLanAccess() {
 	return confirmed(t("允许局域网 HTTPS 访问？", "Allow LAN access over HTTPS?"), t("同一网络中的设备可以连接。请仅向可信设备分享登录链接，并在设备上核对和信任 CA 证书。", "Devices on your local network can connect. Share login links only with trusted devices, and verify and trust the CA certificate on each device."));
@@ -5356,6 +5719,7 @@ async function command(value, source = "app") {
 	return loggedCommand(input, type, source);
 }
 async function loggedCommand(input, type, source) {
+	runtime.actionFailure = "";
 	const end = runtime.diagnostics.operation("electron.commands", type, { caller: source }, true);
 	try {
 		const result = await performCommand(input, type, source);
@@ -5589,7 +5953,7 @@ async function performCommand(input, type, source) {
 		if (type === "rollback" && !runtime.recovery.latest(next)) throw new Error(t("尚无成功启动的配置备份。", "No successful-start configuration is available."));
 		if (!await confirmed({
 			switch: t(`切换到 Profile「${next}」并重启应用？`, `Switch to Profile “${next}” and restart the application?`),
-			recover: t("备份并修复当前 Profile？将禁用第三方插件、远控和市场。", "Back up and repair this Profile? Third-party plugins, remote control and Market will be disabled."),
+			recover: t("备份并修复当前 Profile？只保留内置插件，其他插件（包括官方可选插件）、远控和市场都会停用，Profile 补丁中的设置会恢复默认。完成后应用将重启并打开设置向导。", "Back up and repair this Profile? Only built-in plugins stay enabled: other plugins, official optional ones included, remote control and Market are turned off, and settings in the Profile patch return to their defaults. The app then restarts and opens the setup wizard."),
 			"repair-global": t("备份并停用全局补丁？这会影响所有 Next Profile。", "Back up and disable the global patch? This affects every Next Profile."),
 			rollback: t("恢复最近成功启动的 Profile 配置？当前配置会先备份。", "Restore the last successful-start Profile configuration? The current configuration will be backed up first."),
 			"safe-mode": t("在独立的临时环境中进入安全模式？原有数据和配置会保留。", "Enter safe mode in a separate temporary environment? Existing data and configuration are preserved."),
@@ -5613,8 +5977,16 @@ async function performCommand(input, type, source) {
 		rendererRecovery?.stop();
 		onboarding = false;
 		await recoveryStopping;
+		if (type === "recover") {
+			await runtime.backend.stop();
+			const backup = await runtime.profiles.recover(next);
+			runtime.diagnostics.append(`Repaired Profile ${next}; its previous configuration is in ${backup}`);
+			await announceRepair(backup);
+			relaunch = relaunchArguments(process.argv.slice(1), false, false);
+			app.quit();
+			return;
+		}
 		const change = async () => {
-			if (type === "recover") await runtime.profiles.recover(next);
 			if (type === "rollback") await restoreCheckpoint();
 			if (type === "repair-global") runtime.recovery.repairGlobalPatch();
 			if (features) runtime.profiles.setFeatures(next, features);
@@ -5707,14 +6079,26 @@ async function recoveryAction(input) {
 		shell.showItemInFolder(diagnosticsFile);
 		return;
 	}
+	if (action === "show-failure-report") {
+		const file = await runtime.failureReportFile();
+		if (file === void 0) throw new Error(t("诊断报告未能保存，请改为导出诊断信息。", "The diagnostic report could not be saved. Export diagnostics instead."));
+		try {
+			await access(file);
+		} catch {
+			throw new Error(t(`找不到诊断报告：${file}`, `The diagnostic report is no longer available: ${file}`));
+		}
+		shell.showItemInFolder(file);
+		return;
+	}
 	if (action === "open-checkpoint" || action === "preview-checkpoint") {
-		const checkpoint = runtime.recovery.checkpoints(runtime.selected).find((item) => item.id === input.id);
+		const checkpoint = typeof input.id === "string" ? runtime.recovery.find(runtime.selected, input.id) : void 0;
 		if (!checkpoint) throw new Error("Recovery checkpoint is no longer available");
 		if (action === "open-checkpoint") {
 			await openPath(checkpoint.directory);
 			return;
 		}
-		if (!await confirmed(t("还原所选配置备份？", "Restore the selected configuration backup?"), t(`备份时间：${checkpoint.created}。当前配置会先备份，然后恢复配置并安装所需插件依赖。共享数据不会回滚。`, `Saved: ${checkpoint.created}. Current configuration will be backed up, then the saved configuration and required plugin dependencies will be restored. Shared data is not rolled back.`))) return;
+		const undo = runtime.recovery.repairBackup(runtime.selected)?.id === checkpoint.id;
+		if (!await confirmed(undo ? t("撤销修复，恢复修复前的配置？", "Undo the repair and restore the previous configuration?") : t("还原所选配置备份？", "Restore the selected configuration backup?"), undo ? t(`修复时间：${checkpoint.created}。当前配置会先备份，然后恢复修复前的配置并安装所需插件依赖；导致故障的插件可能随之恢复。共享数据不会回滚。`, `Repaired: ${checkpoint.created}. Current configuration will be backed up, then the configuration from before the repair and its required plugin dependencies will be restored; a plugin that caused the failure may return with it. Shared data is not rolled back.`) : t(`备份时间：${checkpoint.created}。当前配置会先备份，然后恢复配置并安装所需插件依赖。共享数据不会回滚。`, `Saved: ${checkpoint.created}. Current configuration will be backed up, then the saved configuration and required plugin dependencies will be restored. Shared data is not rolled back.`))) return;
 		await recoveryStopping;
 		if (!runtime.safeMode) await runtime.backend.stop();
 		await restoreCheckpoint(checkpoint.id);
@@ -5909,30 +6293,49 @@ async function backupDataDirectory() {
 * would run with the minimal system PATH and no locale. Recover the exports the Desktop variants
 * recover, then make sure a UTF-8 locale is set, as Terminal.app does for the shells it opens.
 * Probe the system proxy in parallel: a proxy client's "system proxy" switch sets no environment
-* variable, and only Chromium can evaluate it (PAC/WPAD included).
+* variable, and only Chromium can evaluate it (PAC/WPAD included). The Host starts only after both,
+* so the startup record carries how long each took.
 */
 function prepareHostEnvironment() {
 	return hostEnvironmentReady ??= (async () => {
-		const [shellEnvironment, resolvedProxy] = await Promise.all([resolveDesktopShellEnvironment({
-			environment: process.env,
-			home: app.getPath("home"),
-			isPackaged: app.isPackaged,
-			platform: process.platform
-		}), probeSystemProxy(session.defaultSession)]);
-		for (const [name, value] of Object.entries(shellEnvironment.updates)) process.env[name] = value;
+		const configuration = readSystemProxyConfiguration(process.platform);
+		const [shell, proxy, proxyConfiguration] = await Promise.all([
+			shellEnvironment ?? readShellEnvironment(),
+			timed(probeSystemProxy(session.defaultSession, void 0, configuration)),
+			configuration
+		]);
+		for (const [name, value] of Object.entries(shell.value.updates)) process.env[name] = value;
 		const fallbackLocale = ensureUtf8Locale(process.env, process.platform, app.getPreferredSystemLanguages());
-		systemProxy = resolvedProxy;
+		systemProxy = proxy.value;
 		runtime.diagnostics.record({
 			source: "desktop",
 			event: "shell-environment.resolved",
 			fields: {
-				source: shellEnvironment.source,
-				fallbackReason: shellEnvironment.fallbackReason ?? null,
-				recovered: Object.keys(shellEnvironment.updates).join(" ") || null,
-				fallbackLocale: fallbackLocale ?? null
+				source: shell.value.source,
+				fallbackReason: shell.value.fallbackReason ?? null,
+				recovered: Object.keys(shell.value.updates).join(" ") || null,
+				fallbackLocale: fallbackLocale ?? null,
+				shellMs: shell.ms,
+				systemProxyMs: proxy.ms,
+				systemProxyConfiguration: proxyConfiguration
 			}
 		});
 	})();
+}
+function readShellEnvironment() {
+	return timed(resolveDesktopShellEnvironment({
+		environment: process.env,
+		home: app.getPath("home"),
+		isPackaged: app.isPackaged,
+		platform: process.platform
+	}));
+}
+function timed(operation) {
+	const started = performance.now();
+	return operation.then((value) => ({
+		value,
+		ms: Math.round(performance.now() - started)
+	}));
 }
 async function main() {
 	await app.whenReady();
@@ -6175,10 +6578,11 @@ async function main() {
 	runtime.safeMode = safeModeRequested;
 	runtime.recoveryMode = process.argv.includes(RECOVERY_ARGUMENT);
 	runtime.initialize();
+	runtime.memory.start();
 	prepareHostEnvironment();
 	if (dataLocation.error && !runtime.safeMode) {
 		runtime.recoveryMode = true;
-		runtime.report(dataLocation.error);
+		runtime.report(dataLocation.error, "runtime-bootstrap");
 	}
 	if (app.isPackaged) try {
 		verifyPackagedRuntimeIdentity(join(root, DESKTOP_RUNTIME_FILE), {
@@ -6189,7 +6593,7 @@ async function main() {
 		});
 	} catch (error) {
 		runtime.recoveryMode = true;
-		runtime.report(error);
+		runtime.report(error, "runtime-bootstrap");
 	}
 	if (!runtime.safeMode && !runtime.recoveryMode) try {
 		runtime.profiles.ensure(runtime.selected);
@@ -6198,7 +6602,7 @@ async function main() {
 	} catch (error) {
 		onboarding = false;
 		runtime.recoveryMode = true;
-		runtime.report(error);
+		runtime.report(error, "profile-composition");
 	}
 	native.createTray();
 	updates.start();
@@ -6275,6 +6679,7 @@ app.on("before-quit", (event) => {
 	event.preventDefault();
 	quitting = true;
 	rendererRecovery?.stop();
+	runtime.memory.stop();
 	runtime.diagnostics.record({
 		source: "electron",
 		event: "shutdown.start"
@@ -6330,6 +6735,7 @@ app.on("before-quit", (event) => {
 		if (relaunch) relaunchApp(app, relaunch);
 		app.quit();
 	}
+	if (mainWindow && !mainWindow.isDestroyed()) persistMainWindowState(mainWindow);
 	for (const window of [mainWindow, shellWindow]) if (window && !window.isDestroyed()) window.hide();
 	native.close();
 	platformLogin.close();
@@ -6377,6 +6783,7 @@ if (ownsInstance) {
 			error,
 			fields: { origin }
 		});
+		runtime.memory.settle();
 		runtime.diagnostics.end(false);
 	});
 	const reportSandboxLaunchFailure = createSandboxLaunchReporter({
@@ -6410,6 +6817,7 @@ if (ownsInstance) {
 			});
 		},
 		exit: () => {
+			runtime.memory.stop();
 			runtime.diagnostics.end(false);
 			app.exit(1);
 		}
@@ -6425,6 +6833,12 @@ if (ownsInstance) {
 				exitCode: details.exitCode,
 				service: details.serviceName ?? null
 			}
+		});
+		if (details.reason !== "clean-exit" && !quitting) runtime.memory.incident({
+			process: "child",
+			type: details.type,
+			reason: details.reason,
+			exitCode: details.exitCode
 		});
 		const failure = gpuLaunchFailure(process.platform, details);
 		if (failure && !quitting) reportSandboxLaunchFailure(failure);
@@ -6458,7 +6872,7 @@ if (ownsInstance) {
 			win32Code: win32Code ?? null
 		}
 	});
-	main().catch((error) => runtime.report(error));
+	main().catch((error) => runtime.report(error, "electron-ready"));
 }
 //#endregion
 export {};
