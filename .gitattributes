@@ -1,0 +1,4 @@
+# Keep payload files byte-exact: they are copied verbatim into app.asar.
+payload/** -text
+*.exe binary
+*.pem binary
