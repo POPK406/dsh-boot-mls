@@ -87,9 +87,11 @@ node bin/rebuild-asar.cjs "<安装目录>\resources\app.asar" app.asar.mls-trans
 node bin/verify-rebuild.cjs app.asar.mls-transparent --expect-effects
 ```
 
-`port.cjs` 做四件事：补 `screen` 进 electron import（已有则跳过）、在 `const WINDOWS_CAPTION_FILL = "#00000000";` 之后插入 `payload/mls-block.js`、把 `createWindow()` 里 `ready-to-show` 的处理器包成 `mlsBootOverlay({ win: window, reveal })`、给 `web-document.js` 追加 `mar.boot.played` 标记。跑完它会自检四个锚点是否都落地。
+`port.cjs` 做四件事：补 `screen` 进 electron import（已有则跳过）、在 `const WINDOWS_CAPTION_FILL = "#00000000";` 之后插入 `payload/mls-block.js`、把 `createWindow()` 里 `ready-to-show` 的处理器包成 `mlsBootOverlay({ win: window, reveal })`、给负责注入首帧的 `web-document` 模块追加 `mar.boot.played` 标记。跑完它会自检四个锚点是否都落地。
 
-移植完成后把 `out\main-effects.js` 覆盖到 `payload/main.js`、`out\web-document.js` 覆盖到 `payload/web-document.js`，再用 `node tools/make-manifest.cjs`（或手改）更新 `payload/manifest.json` 里的版本与两个 stock 哈希，`bin/install.cjs` 就能在新版上正常装配。
+2.0.24 起 `lib/web-document.js` 拆成了 re-export 门面 + 实现模块 `lib/web-document-<hash>.js`（2.0.24 是 `lib/web-document-BjG9-N6z.js`），真正的 `LOADING_STYLE`/`APP_BOOT_SCRIPT` 注入在实现模块里。`port.cjs` 会扫描 `lib/web-document*.js` 找到带注入锚点的那个，并把来源写到 `out\web-document-path.txt`；`install.cjs` 按这个路径把补丁写回原条目。
+
+移植完成后把 `out\main-effects.js` 覆盖到 `payload/main.js`、`out\web-document.js` 覆盖到 `payload/web-document.js`、`out\web-document-path.txt` 覆盖到 `payload/web-document-path.txt`，再用 `node tools/make-manifest.cjs`（或手改）更新 `payload/manifest.json` 里的版本与两个 stock 哈希，`bin/install.cjs` 就能在新版上正常装配。
 
 > asar 头部要点（自己写工具时必看）：`payloadStart = 8 + pickleSize`，**不是** `16 + jsonLen` —— JSON 头会按 4 字节对齐补 `\0`，用 `16 + jsonLen` 会整体错位 N 个字节、读出来的文件哈希全不对。
 
@@ -98,7 +100,7 @@ node bin/verify-rebuild.cjs app.asar.mls-transparent --expect-effects
 - 只改壳内 `lib/main.js` 与 `lib/web-document.js`，**不碰主题插件、不碰 profile、不碰 DSH 配置**。
 - 原生标题栏按钮在动画期间不隐藏（上游桌面版靠主题的壳补丁做这块，本包没做）。
 - 每次冷启动播一次；刷新页面、从托盘再打开不重播。
-- **DSH NEXT 自动升级会整包替换 `resources` 目录，补丁包、stock 备份、启动器会一并消失**——这时启动器会弹「没有找到补丁包」并退回原版启动。升级后：`node tools/make-manifest.cjs` 刷新清单 → 壳结构若有变化先 `node bin/port.cjs` 重新移植（见上节）→ `node bin/install.cjs` 生成补丁包 → 重新部署 `payload\DSH-Boot-MLS.exe`。本版针对 **2.0.21-next** 的壳生成（2.0.21 相对 2.0.20 又改了 `main.js` 结构：`ready-to-show` 处理器变成带 `maximize` 判断的四行块、electron import 已含 `screen`、`main.js` 从 254KB 涨到 273KB），移植差异由 `bin/port.cjs` 自动处理。
+- **DSH NEXT 自动升级会整包替换 `resources` 目录，补丁包、stock 备份、启动器会一并消失**——这时启动器会弹「没有找到补丁包」并退回原版启动。升级后：`node tools/make-manifest.cjs` 刷新清单 → 壳结构若有变化先 `node bin/port.cjs` 重新移植（见上节）→ `node bin/install.cjs` 生成补丁包 → 重新部署 `payload\DSH-Boot-MLS.exe`。本版针对 **2.0.24-next** 的壳生成（2.0.24 把 `main.js` 从 2.0.21 的 273KB 涨到 346KB，`ready-to-show` 处理器改为四行带 `maximize`/`quitting` 判断的块；`lib/web-document.js` 变为 re-export 门面、实现移到 `lib/web-document-BjG9-N6z.js`），移植差异由 `bin/port.cjs` 自动处理。
 
 ## 视觉增强层（可选）
 
