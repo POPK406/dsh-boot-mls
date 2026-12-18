@@ -1,9 +1,9 @@
 {
   "product": "dsh-desktop-next",
-  "version": "2.0.21-next",
-  "generated": "2026-11-02T07:20:57.906Z",
+  "version": "2.0.24-next",
+  "generated": "2026-12-18T03:43:39.928Z",
   "stock": {
-    "lib/main.js": "23ad232adae814f95d0e5cef7ce9e26b2d6eb422c2b0d10610e6abfd50b6dd32",
-    "lib/web-document.js": "fdc4571d8e684ab2d9dc15d57f3dcd7e7992bf4176a3ecb50b435d8b7ca35134"
+    "lib/main.js": "b541e566d699d520e900f91c23e02cf5af13722f47611ddab72aceca575a2291",
+    "lib/web-document.js": "0bfba070f9e832574bec6bb77105f4e8b09e393e8ced2739dd4b3d1bb8700ccf"
   }
 }

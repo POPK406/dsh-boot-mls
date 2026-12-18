@@ -81,9 +81,16 @@ if (checkOnly) {
   process.exit(0)
 }
 
+// The ported web-document module goes back to the entry it was extracted from:
+// 2.0.21 and earlier carry the logic in lib/web-document.js, 2.0.24+ in
+// lib/web-document-<hash>.js (payload/web-document-path.txt records which).
+const webDocumentPathFile = path.join(ROOT, 'payload', 'web-document-path.txt')
+const webDocumentSource = fs.existsSync(webDocumentPathFile)
+  ? fs.readFileSync(webDocumentPathFile, 'utf8').trim()
+  : 'lib/web-document.js'
 const replacements = new Map([
   ['lib/main.js', fs.readFileSync(path.join(ROOT, 'payload', 'main.js'))],
-  ['lib/web-document.js', fs.readFileSync(path.join(ROOT, 'payload', 'web-document.js'))]
+  [webDocumentSource, fs.readFileSync(path.join(ROOT, 'payload', 'web-document.js'))]
 ])
 
 const result = rebuildArchive({ srcPath: stock, outPath: target, replacements })

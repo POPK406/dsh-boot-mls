@@ -1,4 +1,4 @@
-import { r as NATIVE_ACCESS_HEADER } from "./desktop-contract-Djnia2On.js";
+import { r as NATIVE_ACCESS_HEADER } from "./desktop-contract-DWjetGyQ.js";
 import { extname, resolve, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 //#region src/web-document.ts
@@ -179,4 +179,4 @@ async function forwardWebRequest(request, host, cookie, nativeToken) {
 	});
 }
 //#endregion
-export { APP_BOOT_SCRIPT, appRequestHeaders, authenticateWebHost, forwardWebRequest, serveWebDocument };
+export { serveWebDocument as a, forwardWebRequest as i, appRequestHeaders as n, authenticateWebHost as r, APP_BOOT_SCRIPT as t };

@@ -3,57 +3,32 @@
 //
 //   node port.cjs <appDir> <outDir>
 //
-// Reads the *installed* resources/app.asar, extracts lib/main.js and
-// lib/web-document.js, applies the four transforms that mount the MLS boot
+// Reads the *installed* resources/app.asar, extracts lib/main.js and the
+// web-document module, applies the four transforms that mount the MLS boot
 // overlay, and writes the ported files into <outDir>:
 //
 //   1) `screen` added to the electron import when missing
 //   2) MLS block (payload/mls-block.js) inserted after WINDOWS_CAPTION_FILL
 //   3) the primary window's ready-to-show handler wrapped in mlsBootOverlay
-//   4) web-document.js marks sessionStorage so the in-page loader stays out
+//   4) the in-page loader marks mar.boot.played so the page loader stays out
 //
 // Anchor-tolerant on purpose: shells move code around between releases, so every
 // step locates its anchor semantically and fails loudly instead of guessing.
+// Since 2.0.24 lib/web-document.js is a re-export facade and the real
+// serveWebDocument lives in lib/web-document-<hash>.js; the porter finds the
+// module that carries LOADING_STYLE/APP_BOOT_SCRIPT and patches that instead.
 const fs = require('fs');
 const path = require('path');
+const { readArchive } = require('./asar.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const [appDirArg, outDirArg] = process.argv.slice(2);
 if (!appDirArg || !outDirArg) throw new Error('usage: node port.cjs <appDir> <outDir>');
 
-const resources = path.join(appDirArg, 'resources');
-const asarPath = path.join(resources, 'app.asar');
+const resourceDir = path.join(appDirArg, 'resources');
+const asarPath = path.join(resourceDir, 'app.asar');
 const blockPath = path.join(ROOT, 'payload', 'mls-block.js');
 const outDir = outDirArg;
-
-// ---------------------------------------------------------------- asar reader
-function readArchive(file) {
-  const fd = fs.openSync(file, 'r');
-  const head = Buffer.alloc(16);
-  fs.readSync(fd, head, 0, 16, 0);
-  const pickleSize = head.readUInt32LE(4);
-  const jsonLen = head.readUInt32LE(12);
-  const jsonBuf = Buffer.alloc(jsonLen);
-  fs.readSync(fd, jsonBuf, 0, jsonLen, 16);
-  const header = JSON.parse(jsonBuf.toString('utf8'));
-  // payload starts at 8 + pickleSize (JSON header padded to a 4-byte boundary)
-  const payloadStart = 8 + pickleSize;
-  return {
-    header,
-    read(entryPath) {
-      let node = header;
-      for (const part of entryPath.split('/').filter(Boolean)) {
-        node = node.files && node.files[part];
-        if (!node) throw new Error('entry not found: ' + entryPath);
-      }
-      if (node.files) throw new Error('entry is a directory: ' + entryPath);
-      const buf = Buffer.alloc(node.size);
-      fs.readSync(fd, buf, 0, buf.length, payloadStart + Number(node.offset));
-      return buf;
-    },
-    close() { fs.closeSync(fd); }
-  };
-}
 
 // ------------------------------------------------------------------ transform 1
 function ensureScreenImport(main) {
@@ -122,6 +97,7 @@ function wrapReadyToShow(main) {
 function markBootPlayed(webDoc) {
   const anchor = 'body.toString().replace("<head>", "<head>" + LOADING_STYLE + APP_BOOT_SCRIPT)';
   if (!webDoc.includes(anchor)) throw new Error('web-document boot injection anchor not found');
+  if (webDoc.includes('mar.boot.played')) throw new Error('boot played already marked');
   const extra = ' + "<script>try{sessionStorage.setItem(\\"mar.boot.played\\",\\"1\\")}catch(e){}</script>"';
   return webDoc.replace(anchor, anchor + extra);
 }
@@ -130,8 +106,27 @@ function markBootPlayed(webDoc) {
 const archive = readArchive(asarPath);
 const pkg = JSON.parse(archive.read('package.json').toString('utf8'));
 const mainStock = archive.read('lib/main.js').toString('utf8');
-const webStock = archive.read('lib/web-document.js').toString('utf8');
 const block = fs.readFileSync(blockPath, 'utf8');
+
+// Since 2.0.24 lib/web-document.js only re-exports the implementation module
+// (web-document-<hash>.js). Pick whichever web-document module actually injects
+// the boot script; keep the facade untouched.
+const webCandidates = ['lib/web-document.js'];
+const libNode = archive.node('lib');
+for (const name of Object.keys(libNode?.files ?? {})) {
+  if (/^web-document(?:-[A-Za-z0-9_-]+)?\.js$/.test(name)) webCandidates.push('lib/' + name);
+}
+let webSourceName = null;
+let webStock = null;
+for (const name of [...new Set(webCandidates)]) {
+  const source = archive.read(name)?.toString('utf8');
+  if (source && source.includes('LOADING_STYLE') && source.includes('APP_BOOT_SCRIPT')) {
+    webSourceName = name;
+    webStock = source;
+    break;
+  }
+}
+if (!webStock) throw new Error('web-document boot injection anchor not found in any lib/web-document*.js');
 archive.close();
 
 let main = ensureScreenImport(mainStock);
@@ -142,10 +137,11 @@ const webDoc = markBootPlayed(webStock);
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'main.js'), main);
 fs.writeFileSync(path.join(outDir, 'web-document.js'), webDoc);
+fs.writeFileSync(path.join(outDir, 'web-document-path.txt'), webSourceName + '\n');
 fs.writeFileSync(path.join(outDir, 'version.json'), JSON.stringify({
   product: pkg.name,
   version: pkg.version,
-  stockBytes: { 'lib/main.js': Buffer.byteLength(mainStock), 'lib/web-document.js': Buffer.byteLength(webStock) }
+  stockBytes: { 'lib/main.js': Buffer.byteLength(mainStock), [webSourceName]: Buffer.byteLength(webStock) }
 }, null, 2) + '\n');
 
 const checks = {
@@ -161,5 +157,6 @@ console.log(JSON.stringify({
   version: pkg.version,
   'main.js': Buffer.byteLength(main),
   'web-document.js': Buffer.byteLength(webDoc),
+  'web-document.source': webSourceName,
   checks
 }, null, 2));

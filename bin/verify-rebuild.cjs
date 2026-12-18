@@ -91,13 +91,21 @@ function verify(node, prefix) {
         }
       }
     }
-    if (rel === 'lib/web-document.js') {
+    // 2.0.24+ splits the boot-script injection into lib/web-document-<hash>.js
+    // and leaves lib/web-document.js as a re-export facade. Check whichever
+    // module actually carries the injection marker.
+    if (/^lib\/web-document(?:-[A-Za-z0-9_-]+)?\.js$/.test(rel)) {
       const text = buf.toString('utf8');
       const probe = path.join(os.tmpdir(), 'verify-webdoc-check.mjs');
       fs.writeFileSync(probe, text);
       execFileSync(process.execPath, ['--check', probe], { stdio: 'inherit' });
       fs.unlinkSync(probe);
-      console.log('web-document.js: bytes=' + buf.length + ' syntax=ok  marBootPlayed=' + text.includes('mar.boot.played'));
+      if (text.includes('LOADING_STYLE') && text.includes('APP_BOOT_SCRIPT')) {
+        // rel is 'lib/web-document.js' (packed inside the archive); report the
+        // entry name itself, e.g. lib/web-document-BjG9-N6z.js.
+        console.log(rel + ': bytes=' + buf.length + ' syntax=ok  marBootPlayed=' + text.includes('mar.boot.played'));
+        if (!text.includes('mar.boot.played')) problems.push(rel + ' missing mar.boot.played');
+      }
     }
   }
 }
